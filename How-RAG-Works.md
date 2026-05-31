@@ -1,129 +1,122 @@
 # How RAG Works
 
-Retrieval-Augmented Generation in plain English, using this repo as the running example.
+Retrieval-Augmented Generation in plain English, using this repo as the running example. This page covers the full pipeline as implemented: chunking, embedding, hybrid retrieval, reranking, and citation streaming.
 
 ## The problem RAG solves
 
-LLMs like GPT-4 know a lot, but they don't know your data. They were trained on a snapshot of the internet, not your internal docs, customer database, or last quarter's strategy memo.
+Large language models know a lot, but they do not know your data. They were trained on a snapshot of the internet, not your internal docs, your contracts, or last quarter's strategy memo.
 
 You can fix this two ways:
 
-1. **Fine-tune** the model on your data (expensive, slow, hard to update)
-2. **Retrieval-Augmented Generation** (cheap, fast, easy to update)
+1. **Fine-tune** the model on your data (expensive, slow, hard to update).
+2. **Retrieval-Augmented Generation** (cheap, fast, easy to update).
 
 RAG wins for almost every real-world product use case.
 
 ## The trick
 
-When the user asks a question, instead of sending it straight to the LLM, you do this:
+When the user asks a question, instead of sending it straight to the model, you:
 
-1. Find the chunks of YOUR data most relevant to the question
-2. Stuff those chunks into the prompt as context
-3. Tell the LLM to answer using only that context
+1. Find the chunks of your data most relevant to the question.
+2. Stuff those chunks into the prompt as context.
+3. Tell the model to answer using only that context, and to cite the chunks it uses.
 
-The LLM doesn't need to "know" your data. It just needs to be smart enough to read your data and answer based on it. That is what GPT-4 is good at.
+The model does not need to know your data. It needs to be good at reading the supplied passages and answering from them, which is exactly what these models are good at.
 
-## The three moving parts
+## The pipeline in this repo
 
 ```mermaid
 graph LR
   A[Chunk] --> B[Embed]
-  B --> C[Retrieve]
+  B --> C[Hybrid retrieve]
+  C --> D[Rerank]
+  D --> E[Generate + cite]
 ```
 
-### 1. Chunk
+### 1. Chunk, page by page
 
-PDFs and documents are too big to send to an LLM whole. So you split them into chunks.
+PDFs are too big to send whole, so they are split into chunks. This repo extracts text one page at a time (`lib/pdf.ts`), then chunks at 1000 characters with 200 character overlap while recording the page each chunk starts on (`lib/chunker.ts`). That recorded page is what every citation points back to.
 
-How big should a chunk be? In this repo, 1000 characters with 200 character overlap. Why?
+How big should a chunk be?
 
-- Too small (50 chars): a chunk has no context, retrieval is noisy.
+- Too small (50 chars): no context, retrieval is noisy.
 - Too big (10,000 chars): you waste tokens on irrelevant text.
-- Sweet spot: roughly the size of a paragraph or two. 500-1500 chars works for most prose.
+- Sweet spot: a paragraph or two. 500 to 1500 chars works for most prose.
 
-The 200-char overlap is so a sentence that spans two chunks is still findable in either.
+The 200-character overlap keeps a sentence that straddles two chunks findable in either.
 
 ### 2. Embed
 
-An embedding is a list of numbers that represents the meaning of a piece of text. Two chunks with similar meaning have similar embedding vectors.
+An embedding is a vector that represents the meaning of a piece of text. Similar meaning gives similar vectors. This repo uses `text-embedding-3-small`, which produces 1536-dimensional vectors. You do not need to know how the model produces them, only that semantically similar text gives a higher cosine similarity score.
 
-This repo uses `text-embedding-3-small`, which produces 1536-dimensional vectors. So every chunk is now a list of 1536 numbers between -1 and 1.
+### 3. Hybrid retrieve
 
-You don't need to understand HOW the embedding model produces these numbers. You only need to know that semantically similar text → similar vectors → similar cosine similarity score.
+Dense embedding search is strong on meaning and paraphrase but weak on rare exact terms: product codes, error strings, surnames. BM25 lexical search is the opposite. Running both and fusing the rankings is more robust than either alone, which is why this repo does hybrid search.
 
-### 3. Retrieve
+- **Dense** ranks chunks by cosine similarity to the question vector (`search` in `lib/vector-store.ts`).
+- **BM25** ranks chunks by weighted term overlap with the question (`lib/bm25.ts`).
+- **Reciprocal Rank Fusion** combines the two rankings. Each chunk's fused score is the sum of `1 / (60 + rank)` over the rankings it appears in. RRF needs no score normalisation, which matters because cosine scores and BM25 scores live on completely different scales.
 
-When the user asks "what is the company's refund policy?", we:
+Hybrid search pulls a wide candidate pool, tuned for recall: get the right chunk in the pool, even if it is not ranked first yet.
 
-1. Embed the question into a 1536-dim vector
-2. Compute cosine similarity between the question vector and EVERY chunk vector
-3. Take the top 5 most similar chunks
+### 4. Rerank
 
-These 5 chunks should contain the answer (if the document covered it). They go into the prompt as context.
+The candidate pool is then reordered for precision. The reranker scores each candidate against the question directly and keeps the top-k (`lib/reranker.ts`, orchestrated in `lib/retrieval.ts`).
+
+- The default **LLM reranker** asks the model to score each passage 0 to 10 for how well it answers the question, in one batched call.
+- If that call fails for any reason, retrieval falls back to a deterministic **lexical reranker** that scores query-term coverage. The fallback means a rerank hiccup never breaks a question, and it is what the offline tests use.
+
+### 5. Generate and cite
+
+The top-k chunks are numbered and placed in the prompt. The model is instructed to answer only from them and to cite the passages it uses inline, for example `[1]` or `[2][3]`. The response streams back as NDJSON (`lib/citations.ts`): a citation event first (so the UI shows sources and pages immediately), then answer tokens, then a done event.
 
 ## The augmented prompt
 
-After retrieval, the prompt sent to GPT-4 looks like this:
+After retrieval and reranking, the prompt looks like this:
 
 ```
-SYSTEM: You answer questions strictly from the provided document chunks. If the
-answer is not in the chunks, say so plainly. Be concise. Quote short passages
-when useful.
+SYSTEM: You answer questions strictly from the provided document passages. Each
+passage is numbered. Cite the passages you use inline with their number in
+square brackets. If the answer is not in the passages, say so plainly.
 
-USER: Document chunks:
+USER: Passages:
 
-[Chunk 1]
-Refund Policy
-We offer a 30-day money-back guarantee on all subscription plans. Refunds
-are processed within 5 business days...
+[1] (source: handbook.pdf, page 12)
+Refund Policy. We offer a 30-day money-back guarantee on all subscription
+plans. Refunds are processed within 5 business days...
 
-[Chunk 2]
-For annual subscriptions, refunds are pro-rated...
+[2] (source: handbook.pdf, page 13)
+Annual subscriptions are pro-rated on cancellation...
 
-[Chunk 3]
-... (irrelevant chunk that came in top-5 by accident)
-
-Question: what is the company's refund policy?
+Question: what is the refund policy?
 ```
 
-The LLM reads, finds the relevant text, and answers.
+The model reads, answers, and cites. The UI renders `[1]` and `[2]` as links to the source filename and page.
 
 ## Why this beats fine-tuning
 
 | | Fine-tuning | RAG |
 |---|---|---|
 | Update with new info | retrain (expensive) | re-index (cheap) |
-| Cite sources | impossible | trivial |
-| Cost per query | medium | medium |
+| Cite sources | impossible | built in here |
 | Cost to set up | high | low |
-| Hallucinations | likely | possible but reducible |
-| Multi-document | hard | trivial |
+| Hallucinations | likely | reducible with grounding and citations |
+| Multi-document | hard | built in here |
 
-For 95 percent of "chat with my docs" use cases, RAG is the right answer.
+## Common RAG mistakes (and how this repo handles them)
 
-## Common RAG mistakes
+**Bad chunking.** Full-page chunks surface irrelevant material; tiny chunks lack context. This repo defaults to paragraph-sized chunks and lets you tune size and overlap.
 
-**Bad chunking.** If your chunks are full pages, retrieval surfaces irrelevant material. If chunks are tiny sentences, the LLM doesn't have enough context. Tune to your content.
+**Dense-only retrieval.** Pure embedding search misses exact terms. Hybrid search with BM25 catches them.
 
-**No re-ranking.** Top-5 by cosine similarity is good. Top-5 by cosine then re-ranked by a cross-encoder is much better. Worth adding when accuracy matters.
+**No reranking.** Top-k by similarity alone is decent; reranking the pool against the question is measurably better. This repo reranks by default.
 
-**Trusting the LLM to refuse.** If the chunks don't contain the answer, the LLM may still hallucinate. Pin "say so plainly" in the system prompt and test.
+**Trusting the model to refuse.** If the passages do not contain the answer, a model may still hallucinate. The system prompt pins "say so plainly," and citations make ungrounded claims visible.
 
-**Top-k too high.** Sending 20 chunks costs more tokens and confuses the LLM. 3-7 is usually optimal.
-
-**Ignoring metadata.** Filename, section, date can all be embedded with the chunk and used to filter retrieval. Not done in this starter, but easy to add.
-
-## What this repo doesn't do (yet)
-
-- **Re-ranking**: a planned addition. A cross-encoder on the top-20 measurably improves quality.
-- **Hybrid search**: dense (embeddings) plus sparse (BM25) retrieval is more robust than either alone.
-- **Citation rendering**: the answer doesn't show which chunks it came from. Trivial to add: pass chunk IDs through to the response.
-- **Multi-document indexing**: the UI is single-PDF. The store API supports many.
-
-These are intentional gaps for a starter. Add them when you understand why you need them.
+**Top-k too high.** Twenty passages cost more tokens and confuse the model. The reranker trims to a tight top-k (default 5).
 
 ## Further reading
 
-- [Anthropic's contextual retrieval](https://www.anthropic.com/news/contextual-retrieval) — improvements over vanilla RAG
-- [pgvector](https://github.com/pgvector/pgvector) — Postgres extension for vector search
-- [LlamaIndex docs](https://docs.llamaindex.ai/) — when you need a framework
+- [Anthropic's contextual retrieval](https://www.anthropic.com/news/contextual-retrieval) improvements over vanilla RAG
+- [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) the original RRF paper
+- [pgvector](https://github.com/pgvector/pgvector) Postgres extension for vector search

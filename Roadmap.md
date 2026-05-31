@@ -1,72 +1,67 @@
 # Roadmap
 
-Honest list of what's planned, what's wished, and what's not happening.
+Honest list of what is shipped, what is planned, and what is not happening.
 
 ## Shipped
 
-- [x] PDF parsing and text extraction
-- [x] Fixed-size chunking with overlap
+- [x] PDF parsing with page-by-page text extraction
+- [x] Fixed-size chunking with overlap and page tracking
 - [x] OpenAI embeddings
 - [x] In-memory vector store with cosine similarity
 - [x] Streaming chat responses
-- [x] Single-page UI for upload + chat
+- [x] Single-page UI for upload and chat
+- [x] Hybrid search (BM25 plus dense, fused with Reciprocal Rank Fusion)
+- [x] Reranker step (LLM cross-encoder with a deterministic lexical fallback)
+- [x] Citation streaming (NDJSON: citations then tokens)
+- [x] Multi-document chat (index many, ask across all or scope to a subset)
+- [x] Page-level highlights (every citation carries source and page)
+- [x] End-to-end and unit tests with fixture PDFs
 - [x] Vercel one-click deploy
-- [x] MIT license, full docs
+- [x] MIT licence, full docs
 
 ## Next up (planned, accepting PRs)
 
-- [ ] **Multi-document support in the UI** — store API already handles many, just need UI changes
-- [ ] **pgvector adapter as a drop-in** — code is ready in [Swap to pgvector](Swap-to-pgvector), needs to be a proper adapter behind a flag
-- [ ] **Citation rendering with chunk IDs** — show which chunks the answer came from
-- [ ] **Local embedding option (Ollama)** — for users who don't want to send data to OpenAI
-- [ ] **Re-ranker** — cross-encoder over top-20 retrieved chunks. Demonstrably improves quality.
+- [ ] **pgvector adapter as a drop-in** behind a flag, keeping BM25 via Postgres `tsvector`. Schema and migration in [Swap to pgvector](Swap-to-pgvector).
+- [ ] **Local embedding option (Ollama)** for users who do not want to send data to OpenAI.
+- [ ] **Semantic chunking** (split by topic rather than character count).
 
 ## Wishlist (lower priority)
 
-- [ ] Hybrid search (BM25 + dense)
-- [ ] Semantic chunking (split by topic, not character count)
-- [ ] Streaming during upload (live progress for big PDFs)
-- [ ] Auth + per-user indexes
-- [ ] PDF page references in citations
-- [ ] OCR for scanned PDFs (via Tesseract or vision model)
+- [ ] Streaming progress during upload (live progress for big PDFs)
+- [ ] Auth and per-user indexes
+- [ ] OCR for scanned PDFs (Tesseract or a vision model)
 - [ ] Custom prompt templates per use case
-- [ ] Export Q&A history as JSON or markdown
+- [ ] Export question-and-answer history as JSON or Markdown
+- [ ] Highlight the exact character span on the page, not just the page number
 
 ## Won't ship in this repo
 
 These belong in their own projects:
 
-- **Production multi-tenant SaaS layer** — that's a different product, not a starter
-- **Payment / billing** — same
-- **Heavy framework dependencies (LangChain, LlamaIndex)** — defeats the point of this being readable
-- **Vector database service (Pinecone, Weaviate)** — pgvector covers everything most people need
+- **Production multi-tenant SaaS layer.** A different product, not a starter.
+- **Payment and billing.** Same.
+- **Heavy framework dependencies (LangChain, LlamaIndex).** Defeats the point of this being readable.
+- **A hosted vector database service (Pinecone, Weaviate).** pgvector covers what most people need.
+
+## Major dependency upgrades
+
+Tracked as issues rather than applied in the non-breaking dependency pass: Next.js 16, React 19, openai SDK 6, pdf-parse 2, Tailwind 4, ESLint 10, TypeScript 6. See the repository issues.
 
 ## How to contribute
 
-1. Pick something from the "Next up" list
-2. Open an issue saying "I'm taking this" so two people don't duplicate
-3. Fork, branch, push, PR
+1. Pick something from the "Next up" list.
+2. Open an issue saying you are taking it so two people do not duplicate.
+3. Fork, branch, push, PR.
 4. Keep PRs small and focused. One feature per PR.
 
-I do not want PRs that:
-
-- Add a framework dependency (LangChain etc.) without strong justification
-- Refactor working code without changing behaviour
-- Add a UI library when the inline Tailwind is fine
-
-I will accept PRs that:
-
-- Fix bugs (always welcome)
-- Add tests (always welcome)
-- Implement something on the "Next up" list
-- Improve docs
+I will accept PRs that fix bugs, add tests, implement something on the "Next up" list, or improve docs. I do not want PRs that add a framework dependency without strong justification, refactor working code without changing behaviour, or add a UI library when the inline Tailwind is fine.
 
 ## Versioning
 
-Semver. Breaking changes (renamed env var, removed API route, changed default behaviour) bump major. New features that don't break existing setups bump minor. Bug fixes bump patch.
+Semver. Breaking changes (renamed env var, removed API route, changed default behaviour) bump major. New features that do not break existing setups bump minor. Bug fixes bump patch.
 
-Current version: 1.0.0
+Current version: 1.1.0.
 
 ## Releases
 
-See [Releases on GitHub](https://github.com/sarmakska/rag-over-pdf/releases) for the changelog.
+See [Releases on GitHub](https://github.com/sarmakska/rag-over-pdf/releases) and the [CHANGELOG](https://github.com/sarmakska/rag-over-pdf/blob/main/CHANGELOG.md).
