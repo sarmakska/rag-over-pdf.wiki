@@ -46,25 +46,32 @@ Alternatives: Neon, Render Postgres, Fly.io Postgres, AWS RDS.
 create extension if not exists vector;
 
 create table chunks (
-  id uuid primary key default gen_random_uuid(),
+  id text primary key,
+  doc_id text not null,
   source text,
+  page int,
   content text not null,
   embedding vector(1536) not null,
-  metadata jsonb,
+  -- full-text vector for the BM25-style lexical half of hybrid search
+  ts tsvector generated always as (to_tsvector('english', content)) stored,
   created_at timestamptz default now()
 );
 
 -- HNSW index for fast cosine search
-create index on chunks
-using hnsw (embedding vector_cosine_ops);
+create index on chunks using hnsw (embedding vector_cosine_ops);
 
--- Optional: by source for filtering
-create index on chunks (source);
+-- GIN index for lexical search
+create index on chunks using gin (ts);
+
+-- by document for multi-document scoping
+create index on chunks (doc_id);
 ```
 
-HNSW is the right index for under 1M rows in 2026. For 1M+, consider IVFFlat with tuned `lists` parameter.
+The `id`, `doc_id`, `page`, and `source` columns mirror the in-memory `Chunk` shape so citations keep their page numbers and documents() keeps working. The `ts` column replaces the in-repo BM25 index with Postgres full-text search, so hybrid search survives the move. HNSW is the right vector index for under 1M rows; for more, consider IVFFlat with a tuned `lists` parameter.
 
 ## Step 3: Replace `lib/vector-store.ts`
+
+Keep the same exported surface (`add`, `clear`, `size`, `documents`, `search`, `hybridSearch`) so nothing downstream changes. The dense half uses the `<=>` cosine-distance operator; the lexical half uses `ts_rank` over the `ts` column; fuse them with RRF exactly as the in-memory store does.
 
 ```ts
 import { Pool } from 'pg'
@@ -72,9 +79,12 @@ import { Pool } from 'pg'
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 
 export interface Chunk {
+  id: string
+  docId: string
+  source: string
+  page: number
   content: string
   embedding: number[]
-  source?: string
 }
 
 export async function add(chunks: Chunk[]) {
@@ -84,8 +94,8 @@ export async function add(chunks: Chunk[]) {
     await client.query('BEGIN')
     for (const c of chunks) {
       await client.query(
-        'insert into chunks (source, content, embedding) values ($1, $2, $3)',
-        [c.source, c.content, JSON.stringify(c.embedding)],
+        'insert into chunks (id, doc_id, source, page, content, embedding) values ($1,$2,$3,$4,$5,$6)',
+        [c.id, c.docId, c.source, c.page, c.content, JSON.stringify(c.embedding)],
       )
     }
     await client.query('COMMIT')
@@ -97,26 +107,41 @@ export async function add(chunks: Chunk[]) {
   }
 }
 
-export async function clear() {
-  await pool.query('truncate chunks')
+export async function clear(docId?: string) {
+  if (docId) await pool.query('delete from chunks where doc_id = $1', [docId])
+  else await pool.query('truncate chunks')
 }
 
-export async function size(): Promise<number> {
-  const { rows } = await pool.query<{ count: string }>('select count(*) from chunks')
-  return parseInt(rows[0].count, 10)
-}
-
-export async function search(queryEmbedding: number[], k = 5): Promise<Chunk[]> {
-  const { rows } = await pool.query<Chunk>(
-    'select source, content from chunks order by embedding <=> $1 limit $2',
-    [JSON.stringify(queryEmbedding), k],
+// Dense candidates (lower distance is better, so order ascending).
+async function dense(embedding: number[], k: number, docIds?: string[]) {
+  const scope = docIds?.length ? 'where doc_id = any($3)' : ''
+  const params: unknown[] = [JSON.stringify(embedding), k]
+  if (docIds?.length) params.push(docIds)
+  const { rows } = await pool.query(
+    `select id, doc_id, source, page, content from chunks ${scope}
+     order by embedding <=> $1 limit $2`,
+    params,
   )
-  // embedding column not selected to save bandwidth
-  return rows.map((r) => ({ ...r, embedding: [] }))
+  return rows
+}
+
+// Lexical candidates via full-text rank.
+async function lexical(query: string, k: number, docIds?: string[]) {
+  const scope = docIds?.length ? 'and doc_id = any($3)' : ''
+  const params: unknown[] = [query, k]
+  if (docIds?.length) params.push(docIds)
+  const { rows } = await pool.query(
+    `select id, doc_id, source, page, content,
+            ts_rank(ts, plainto_tsquery('english', $1)) as rank
+     from chunks where ts @@ plainto_tsquery('english', $1) ${scope}
+     order by rank desc limit $2`,
+    params,
+  )
+  return rows
 }
 ```
 
-The `<=>` operator is pgvector's cosine distance. Lower is better (so order ascending).
+Fuse the two candidate lists with the same Reciprocal Rank Fusion logic the in-memory `hybridSearch` uses, then hand the fused pool to the reranker unchanged. The reranker, retrieval orchestrator, and citation builder need no changes at all.
 
 ## Step 4: Update routes to await
 
@@ -124,13 +149,21 @@ The routes now need to await the store calls:
 
 ```ts
 // app/api/upload/route.ts
-await clear()
-await add(chunkObjects)
+if (replace) await clear()
+await add(chunks)
 
 // app/api/chat/route.ts
-if (await size() === 0) { ... }
-const topChunks = await search(queryEmbedding, TOP_K)
+if ((await size()) === 0) { ... }
+const top = await retrieve({
+  queryEmbedding,
+  queryText: question,
+  topK: TOP_K,
+  docIds,
+  rerank: llmRerank,
+})
 ```
+
+If `hybridSearch` becomes async, make `retrieve` in `lib/retrieval.ts` await it. The reranker is already async.
 
 ## Step 5: Add `DATABASE_URL` to env
 
@@ -165,17 +198,6 @@ Then pass `auth.uid()` filtering through your queries (or rely on RLS via supaba
 
 (Rough numbers on a single Postgres 15 instance, single user.)
 
-## Migration script
+## Re-indexing
 
-If you already have data in memory and need to flush it to Postgres:
-
-```ts
-// scripts/migrate-to-pg.ts
-import { search as oldSearch, size as oldSize } from '../lib/vector-store-old'
-import { add as newAdd } from '../lib/vector-store'
-
-const all = oldSearch(new Array(1536).fill(0), oldSize())
-await newAdd(all)
-```
-
-(In practice the in-memory store didn't persist, so you don't need this.)
+The in-memory store does not persist, so there is no data to migrate; you simply re-upload your PDFs once Postgres is in place and the upload route writes straight to the database. Because chunk ids are derived from the document id (`${docId}:${i}`), re-uploading a document is idempotent if you upsert on `id`.

@@ -38,18 +38,18 @@ More control, predictable cost, no platform lock-in.
 ### Dockerfile
 
 ```dockerfile
-FROM node:20-alpine AS deps
+FROM node:24-alpine AS deps
 WORKDIR /app
 COPY package*.json pnpm-lock.yaml* ./
 RUN corepack enable && pnpm install --frozen-lockfile
 
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN corepack enable && pnpm build
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=builder /app/.next/standalone ./
@@ -139,11 +139,15 @@ Before deploying, verify all of these:
 # Should return 200
 curl -I https://your-domain.com
 
-# Upload a PDF
+# Upload a PDF (returns a docId, page count, and the document list)
 curl -F "file=@test.pdf" https://your-domain.com/api/upload
 
-# Ask a question
-curl -X POST https://your-domain.com/api/chat \
+# List indexed documents
+curl https://your-domain.com/api/upload
+
+# Ask a question (response is an NDJSON stream: a citations event, then token
+# events, then a done event)
+curl -N -X POST https://your-domain.com/api/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "what is this about?"}'
 ```

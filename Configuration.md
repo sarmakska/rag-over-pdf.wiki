@@ -6,7 +6,7 @@ All configuration lives in `.env.local`. There are six knobs.
 
 ### `OPENAI_API_KEY`
 
-Your OpenAI API key. Used for both embeddings and chat completions.
+Your OpenAI API key. Used for embeddings, the LLM reranker, and chat completions.
 
 ```
 OPENAI_API_KEY=sk-proj-...
@@ -30,12 +30,13 @@ Stick with the small model unless you have measured retrieval quality issues.
 
 Default: `gpt-4o-mini`
 
-Alternatives:
-- `gpt-4o` — better, more expensive
-- `gpt-4-turbo` — older, similar cost to 4o
-- `gpt-3.5-turbo` — cheaper but noticeably worse at instruction following
+Used for both answer generation and the LLM reranker.
 
-`gpt-4o-mini` is the right default. It is cheap, fast, and follows the "answer only from the chunks" instruction reliably.
+Alternatives:
+- `gpt-4o` better, more expensive
+- `gpt-4-turbo` older, similar cost to 4o
+
+`gpt-4o-mini` is the right default. It is cheap, fast, follows the "answer only from the passages" instruction reliably, and reranks well enough in one batched call. If the reranker call fails for any reason, retrieval falls back to a deterministic lexical reranker, so a model hiccup never breaks a question.
 
 ### `CHUNK_SIZE`
 
@@ -62,13 +63,13 @@ Set to 0 for highly structured content (code, JSON) where there's no sentence to
 
 Default: `5`
 
-How many chunks to retrieve and pass to the LLM as context.
+How many chunks the reranker keeps and passes to the model as context. Hybrid search first pulls a wider candidate pool (roughly four times `TOP_K`, minimum 20) for the reranker to work over, then the reranker trims to `TOP_K`.
 
 | TOP_K | Trade-off |
 |---|---|
 | 1-3 | Fast, cheap, may miss the answer |
 | 5-7 | Balanced (recommended) |
-| 10+ | More context, more cost, can confuse the LLM |
+| 10+ | More context, more cost, can confuse the model |
 
 The right value depends on your chunk size and content density.
 
@@ -77,16 +78,17 @@ The right value depends on your chunk size and content density.
 1. Pick a PDF and write 10 questions you know the answer to.
 2. Run with defaults. Score correctness manually.
 3. If retrieval is missing relevant chunks, increase `TOP_K` or decrease `CHUNK_SIZE`.
-4. If the LLM is hallucinating, increase the system prompt's "say so plainly" emphasis or check that retrieval is actually finding the right chunks.
-5. If responses are slow, decrease `TOP_K` or switch to `gpt-4o-mini`.
+4. If an exact term is missed, confirm it is in the extracted text; hybrid search and BM25 should otherwise surface it.
+5. If the model is hallucinating, check that retrieval is finding the right chunks; the citations make it obvious which passages were used.
+6. If responses are slow or costly, decrease `TOP_K`, which shrinks both the candidate pool and the reranking call.
 
 ## Cost example
 
 For a 50-page PDF (roughly 100k characters):
 
-- 100 chunks at 1000 chars each
-- Embedding cost: 100k tokens × £0.000016/1k = roughly £0.0016 once
-- Each question: 1 embedding (£0.000016) + 1 chat completion (£0.0008 with 4o-mini)
-- Total per question: under £0.001
+- 100 chunks at 1000 chars each.
+- Embedding cost: 100k tokens at roughly £0.000016 per 1k, about £0.0016 once.
+- Each question: 1 question embedding, 1 reranking call over the candidate pool, and 1 chat completion. With `gpt-4o-mini` the rerank plus generation is well under a penny.
+- Total per question: under £0.002.
 
-You can answer 1000 questions on a 50-page PDF for under £1.
+You can answer 1000 questions on a 50-page PDF for around £1 to £2. Drop the reranker if you want to remove one call.

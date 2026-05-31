@@ -9,11 +9,12 @@ For a typical 50-page PDF (around 100k characters, 100 chunks):
 | Step | What | Cost |
 |---|---|---|
 | Embed question | `text-embedding-3-small`, ~10 tokens | £0.0000002 |
-| Retrieve top-5 chunks | in-memory cosine, no API call | £0 |
+| Hybrid retrieve | in-memory cosine plus BM25, no API call | £0 |
+| Rerank candidate pool | `gpt-4o-mini`, ~20 short passages | £0.0004 |
 | Generate answer | `gpt-4o-mini`, ~6k input + 300 output tokens | £0.0009 |
-| **Total** | | **~£0.001** |
+| **Total** | | **~£0.0015** |
 
-A thousand questions on a 50-page PDF: under £1. Hard to beat.
+A thousand questions on a 50-page PDF: roughly £1 to £2. Drop the reranker to remove one call if you are cost-sensitive.
 
 ## Indexing cost (one-time per PDF)
 
@@ -33,11 +34,14 @@ End-to-end question latency (warm Vercel function, UK):
 |---|---|
 | Network round trip to Vercel | 30-80ms |
 | Embed question (OpenAI) | 100-200ms |
-| Cosine search (in-memory, 100 chunks) | 1-3ms |
+| Hybrid search (in-memory cosine plus BM25, 100 chunks) | 2-5ms |
+| Rerank candidate pool (`gpt-4o-mini`) | 300-600ms |
 | First token from `gpt-4o-mini` | 300-700ms |
 | Stream rest of ~300 token answer | 800-1500ms |
-| **Total time-to-first-token** | **~600-900ms** |
-| **Total time-to-completion** | **~2-3 seconds** |
+| **Total time-to-first-token** | **~900ms to 1.4s** |
+| **Total time-to-completion** | **~2.5 to 4 seconds** |
+
+The reranking call is the new latency cost over a dense-only pipeline. It buys precision; drop it if time-to-first-token matters more than answer quality for your use case.
 
 Time-to-first-token is what the user perceives. Streaming makes the wait feel responsive even when total time is 3 seconds.
 

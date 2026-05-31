@@ -39,13 +39,14 @@ OPENAI_API_KEY=sk-proj-...
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000), pick a PDF, ask questions.
+Open [http://localhost:3000](http://localhost:3000), upload one or more PDFs, ask questions.
 
 ## What you should see
 
-1. Upload form first
-2. After upload: "Indexed: yourfile.pdf (47 chunks)"
-3. Ask a question, watch the answer stream in token by token
+1. An upload form.
+2. After upload, the document appears in a list with its chunk and page counts. Upload more to build a multi-document corpus.
+3. Tick the documents you want to search, or leave all unticked to search everything.
+4. Ask a question. The answer streams in token by token, with a numbered source list underneath linking each citation to a document and page.
 
 ## If something breaks
 
@@ -71,7 +72,7 @@ Avoid PDFs that are mostly images, charts, or scanned pages. They have no extrac
 
 ## Next
 
-- Read [How RAG Works](How-RAG-Works) to understand what just happened
-- Read [Configuration](Configuration) to tune chunk size, top-k, models
+- Read [How RAG Works](How-RAG-Works) to understand hybrid retrieval, reranking, and citations
+- Read [Configuration](Configuration) to tune chunk size, top-k, and models
 - Read [Swap to pgvector](Swap-to-pgvector) to make it persistent
 - Read [Deployment](Deployment) to ship it on Vercel
