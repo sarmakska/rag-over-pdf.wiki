@@ -55,7 +55,7 @@ Dense embedding search is strong on meaning and paraphrase but weak on rare exac
 
 - **Dense** ranks chunks by cosine similarity to the question vector (`search` in `lib/vector-store.ts`).
 - **BM25** ranks chunks by weighted term overlap with the question (`lib/bm25.ts`).
-- **Reciprocal Rank Fusion** combines the two rankings. Each chunk's fused score is the sum of `1 / (60 + rank)` over the rankings it appears in. RRF needs no score normalisation, which matters because cosine scores and BM25 scores live on completely different scales.
+- **Weighted Reciprocal Rank Fusion** combines the two rankings. Each chunk's fused score is the sum of `weight / (60 + rank)` over the rankings it appears in. RRF needs no score normalisation, which matters because cosine scores and BM25 scores live on completely different scales. The weights default to equal (plain RRF); set `HYBRID_DENSE_WEIGHT` and `HYBRID_LEXICAL_WEIGHT` to tilt fusion towards meaning or towards exact terms for your corpus. See [Configuration](Configuration).
 
 Hybrid search pulls a wide candidate pool, tuned for recall: get the right chunk in the pool, even if it is not ranked first yet.
 

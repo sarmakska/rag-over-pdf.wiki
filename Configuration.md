@@ -1,6 +1,6 @@
 # Configuration
 
-All configuration lives in `.env.local`. There are six knobs.
+All configuration lives in `.env.local`. There are eight knobs.
 
 ## Required
 
@@ -72,6 +72,20 @@ How many chunks the reranker keeps and passes to the model as context. Hybrid se
 | 10+ | More context, more cost, can confuse the model |
 
 The right value depends on your chunk size and content density.
+
+### `HYBRID_DENSE_WEIGHT` and `HYBRID_LEXICAL_WEIGHT`
+
+Default: `1` and `1` (plain, unweighted Reciprocal Rank Fusion)
+
+Hybrid search fuses two rankings, dense (embeddings) and lexical (BM25), with weighted RRF. Each ranking contributes `weight / (60 + rank)`. Equal weights reproduce plain RRF, which is the right default. Tilt the weights when you know your corpus leans one way:
+
+| Corpus | Suggestion |
+|---|---|
+| Codes, SKUs, error strings, identifiers | Raise `HYBRID_LEXICAL_WEIGHT` to 1.5-2 |
+| Prose, articles, paraphrase-heavy text | Raise `HYBRID_DENSE_WEIGHT` to 1.5-2 |
+| Mixed or unknown | Leave both at 1 |
+
+Weights of 0 are allowed: set the lexical weight to 0 for dense-only fusion, or the dense weight to 0 for lexical-only. Any non-negative finite value is accepted; an invalid value falls back to the default.
 
 ## Tuning workflow
 
